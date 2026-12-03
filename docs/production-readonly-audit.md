@@ -10,6 +10,8 @@
 
 使用者登入 `supabase-test` 後，以 SQL Editor 的 `postgres` 角色執行唯讀系統目錄查詢：PostgreSQL 版本 15.8；`linebot_private`、`integrations`、`integration_jobs` 存在；`revision`、`extra_recipient_ids`、`batch_id`、`deleted_at`、`integration_revision`、`encrypted_message`、`line_hash`、`bot_user_id` 等受檢欄位存在；`linebot_runtime` 存在並具有 integration_jobs 的 SELECT、INSERT、UPDATE 權限。`feedback_credentials`、`feedback_tokens`、`feedback_events`、`payload_kind` 與 `feedback_pending_idx` 不存在。以上未讀取業務資料，不等於完整遷移相容性或備份驗證，也不能單靠表名證實此資料庫就是正式容器連線目標。SQL Editor 自動建立了私人查詢 `Untitled query 908`，內容僅為最後一條結構查詢。
 
+後續使用同一私人查詢做 `pg_stat_activity` 彙總：在 `supabase-test` 目前資料庫中有 1 條 `linebot_runtime`／`linebot_connection` 的連線，最新建立時間為 2026-12-04 00:13:35 臺灣時間；查詢時該連線為 idle。該角色與應用名稱符合接線站 `production-server.mjs`，構成連向此資料庫的強烈佐證，但無法單憑應用名稱排除其他同名程式，因此不能當成容器連線端點已直接核實。Coolify 的 supabase-test 備份頁仍只有 0 排程、0 執行的觀察，未發現其他備份或還原演練證據；不可因此聲稱沒有其他備份或已有可還原備份。
+
 ## 資料庫唯讀結構核對
 
 由具有授權的資料庫管理人員在確認的接線站資料庫中執行下列唯讀 SQL；只回傳物件存在與權限狀態，不查使用者、通知、設定值或憑證。若不允許 SQL editor 使用交易指令，依平台安全方式只執行兩條 SELECT。
