@@ -63,15 +63,19 @@ async function readBody(req, isPrivateWebhook) {
 
 export function createExternalApi({ integrations, allow }) {
   return async function externalApi(req, res, path) {
+    if(path==='/api/v1/capabilities') {
+      if(req.method!=='GET') return json(res,405,{code:'method_not_allowed',error:'請使用 GET。'},{Allow:'GET'});
+      const enabled=Boolean(integrations?.feedback);
+      return json(res,200,{apiVersion:1,flex:{version:1,enabled},feedback:{version:1,enabled}});
+    }
     const messageId = path.startsWith(statusPrefix) ? path.slice(statusPrefix.length) : '';
-    const privateFeedback=/^\/api\/v1\/webhooks\/([0-9a-f-]{36})\/(wh_[A-Za-z0-9_-]{43})\/feedback(?:\/([0-9a-f-]{36})\/ack)?$/i.exec(path);
-    const parts = privateFeedback ? [privateFeedback[1],privateFeedback[2]] : path.startsWith(webhookPrefix) ? path.slice(webhookPrefix.length).split('/') : [];
+    const parts = path.startsWith(webhookPrefix) ? path.slice(webhookPrefix.length).split('/') : [];
     const [eventId, webhookToken] = parts;
     const webhookId = eventId?.toLowerCase();
     const isEventWebhook = parts.length <= 2 && externalIdPattern.test(webhookId);
     const isPrivateWebhook = isEventWebhook && parts.length === 2;
-    const feedbackList=path==='/api/v1/feedback' || Boolean(privateFeedback && !privateFeedback[3]);
-    const feedbackAck=/^\/api\/v1\/feedback\/([0-9a-f-]{36})\/ack$/i.exec(path) || (privateFeedback?.[3] ? [privateFeedback[0],privateFeedback[3]] : null);
+    const feedbackList=path==='/api/v1/feedback';
+    const feedbackAck=/^\/api\/v1\/feedback\/([0-9a-f-]{36})\/ack$/i.exec(path);
     const method = feedbackList ? 'GET' : path === sendPath || isEventWebhook || feedbackAck ? 'POST' : externalIdPattern.test(messageId) ? 'GET' : null;
     if (!method) return json(res, 404, { code: 'not_found', error: '找不到功能。' });
     if (req.method !== method) {
@@ -91,6 +95,16 @@ export function createExternalApi({ integrations, allow }) {
       : json(res, 401, { code: 'invalid_key', error: '串接金鑰無效。' }, { 'WWW-Authenticate': 'Bearer' });
     try {
       const key = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization || '')?.[1];
+      if (feedbackList || feedbackAck) {
+        if (!integrations.feedback) return unavailable();
+        const access=await integrations.feedback.authenticate(key);
+        if (!access) return unauthorized();
+        if (access.status!=='active' || !access.enabled) return reject('disabled');
+        if (!await allow('external-api')) return reject('rate_limited');
+        if (feedbackList) return json(res,200,{events:await integrations.feedback.list(access)});
+        if (!externalIdPattern.test(feedbackAck[1])) return json(res,404,{code:'not_found',error:'找不到回報。'});
+        return await integrations.feedback.acknowledge(access,feedbackAck[1]) ? json(res,200,{acknowledged:true}) : json(res,404,{code:'not_found',error:'找不到回報。'});
+      }
       const validCredential = isPrivateWebhook ? webhookTokenPattern.test(webhookToken) : integrationKeyPattern.test(key || '');
       if (!validCredential) return unauthorized();
       if (!await allow('external-api')) return reject('rate_limited');
@@ -99,14 +113,6 @@ export function createExternalApi({ integrations, allow }) {
         : await integrations.authenticate(key);
       if (!access || (isEventWebhook && access.id !== webhookId)) return unauthorized();
       if (access.status !== 'active') return reject('disabled');
-
-      if (feedbackList || feedbackAck) {
-        if (!access.enabled) return reject('disabled');
-        if (!integrations.feedback) return unavailable();
-        if (feedbackList) return json(res,200,{events:await integrations.feedback.list(access)});
-        if (!externalIdPattern.test(feedbackAck[1])) return json(res,404,{code:'not_found',error:'找不到回報。'});
-        return await integrations.feedback.acknowledge(access,feedbackAck[1]) ? json(res,200,{acknowledged:true}) : json(res,404,{code:'not_found',error:'找不到回報。'});
-      }
 
       if (method === 'GET') {
         const result = await integrations.status(access, messageId);

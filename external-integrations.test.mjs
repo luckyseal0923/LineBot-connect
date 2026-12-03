@@ -94,6 +94,7 @@ test('isolated HTTP integration flow enforces ownership, persists and deduplicat
       vault, eventStore: async () => {}, allow, lookupBot: async () => null, publicOrigin: origin, notifications, integrations, platforms:createPlatformServices({db})
     });
     await new Promise((resolve, reject) => server.listen(39186, '127.0.0.1', resolve).once('error', reject));
+    assert.deepEqual(await (await fetch(origin+'/api/v1/capabilities')).json(),{apiVersion:1,flex:{version:1,enabled:false},feedback:{version:1,enabled:false}});
     const adminPath = '/independent-api/integrations';
     const portal = (account, path = adminPath, data, source = origin) => fetch(origin + path, {
       method: data === undefined ? 'GET' : 'POST',

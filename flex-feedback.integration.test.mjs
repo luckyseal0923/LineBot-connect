@@ -14,6 +14,10 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
  try {
   await db.exec(`create role anon;create role authenticated;create role linebot_runtime;create role linebot_reviewer;create role linebot_admin_auth;create role linebot_enroller;set linebot.isolated_test='yes';`);
   for(const f of ['005_independent_accounts.sql','006_runtime_grants.sql','007_review_retention.sql','011_multiple_bots.sql','012_notifications.sql','013_admin_monitoring.sql','014_line_quota.sql','015_external_integrations.sql','017_platform_services.sql','018_line_setup_details.sql','020_delete_integration.sql','021_event_recipients.sql','022_webhook_number.sql','024_delete_platform.sql','030_flex_feedback.sql']) await db.exec(await readFile(new URL('./db/'+f,import.meta.url),'utf8'));
+  for(const role of ['anon','authenticated','linebot_reviewer','linebot_admin_auth','linebot_enroller']) {
+    const {rows}=await db.query(`select has_table_privilege($1,'linebot_private.feedback_credentials','SELECT,INSERT,UPDATE,DELETE') as keys,has_table_privilege($1,'linebot_private.feedback_events','SELECT,INSERT,UPDATE,DELETE') as events`,[role]);
+    assert.deepEqual(rows,[{keys:false,events:false}]);
+  }
   const key=randomBytes(32),account=randomUUID(),bot=randomUUID(),recipient=randomUUID(),other=randomUUID(),lineId='U'+'a'.repeat(32),secret='isolated-test-secret';
   const vault=createCredentialVault(key), recipientVault=createCredentialVault(key,{context:'line-recipient'}),tokenVault=createCredentialVault(key,{context:'channel-access-token'}),messageVault=createCredentialVault(key,{context:'integration-message',maxBytes:8000});
   await db.query(`insert into linebot_private.accounts(id,username,display_name,password_salt,password_hash,status) values($1,'tester','Tester','salt','hash','active')`,[account]);
@@ -24,12 +28,16 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   const retryKeys=[];
   const integrations=createExternalIntegrations({db,key,messageVault,recipientVault,tokenVault,allow,feedback,fetchImpl:async(url,options)=>{sent.push(JSON.parse(options.body));retryKeys.push(options.headers['X-Line-Retry-Key']);if(sent.length===1)throw Error('timeout');return new Response('{}',{status:409,headers:{'x-line-accepted-request-id':'accepted'}});}});
   const one=await integrations.create(account,{name:'A',recipientId:recipient},bot),two=await integrations.create(account,{name:'B',recipientId:other},bot);
-  const access=await integrations.authenticate(one.apiKey),access2=await integrations.authenticate(two.apiKey);
+  assert.deepEqual(await feedback.issue(randomUUID(),one.id),{error:'unavailable'});
+  const firstKey=(await feedback.issue(account,one.id)).credential,secondKey=(await feedback.issue(account,two.id)).credential;
+  assert.deepEqual(await feedback.revoke(randomUUID(),one.id),{error:'unavailable'});
+  const access=await feedback.authenticate(firstKey),access2=await feedback.authenticate(secondKey);
   const notifications=createNotifications({db,key,recipientVault,tokenVault,allow});
   const webhookKey=randomUUID();
   server=createLinebotServer({accounts:{},bots:{findByWebhook:async k=>k===webhookKey?{id:bot,userId:account,enabled:true,encryptedSecret:vault.seal(account,secret),botUserId:'U'+'c'.repeat(32)}:null},vault,eventStore:async()=>{},allow,lookupBot:async()=>null,publicOrigin:'http://127.0.0.1',notifications,integrations});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const base=`http://127.0.0.1:${server.address().port}`,path=`/api/v1/webhooks/${one.id}/${one.webhookToken}`;
+  const cap=await (await fetch(base+'/api/v1/capabilities')).json();assert.deepEqual(cap,{apiVersion:1,flex:{version:1,enabled:true},feedback:{version:1,enabled:true}});
   const versionPage=await fetch(base+'/updates');assert.equal(versionPage.status,200);assert.match(await versionPage.text(),/LINEBOT-261204-01/);
   const body={eventId:'case-1',card:{title:'標題',summary:'摘要',url:'https://example.org/'},feedback:{reference:'article-1',choices:[{id:'like',label:'喜歡'},{id:'dislike',label:'不喜歡'}]},shareText:'標題 https://example.org/'};
   const post=()=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -49,21 +57,30 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   const hook=async(obj,valid=true)=>{const raw=JSON.stringify(obj),signature=createHmac('sha256',valid?secret:'wrong').update(raw).digest('base64');return fetch(base+'/webhooks/line/'+webhookKey,{method:'POST',headers:{'x-line-signature':signature},body:raw});};
   assert.equal((await hook(event(lineId,'evt-bad-sign'),false)).status,401);
   assert.equal((await hook(event('U'+'b'.repeat(32),'evt-wrong-user'))).status,200);
+  await feedback.receive(account,randomUUID(),event(lineId,'evt-wrong-bot').events);
   assert.equal((await feedback.list(access)).length,0);
   const duplicate=await Promise.all([hook(event(lineId,'evt-1')),hook(event(lineId,'evt-1'))]);
   assert.deepEqual(duplicate.map(response=>response.status),[200,200]);
-  const listed=await (await fetch(base+path+'/feedback')).json();assert.equal(listed.events.length,1);assert.equal(listed.events[0].reference,'article-1');assert.equal(listed.events[0].messageId,receipt.messageId);
+  assert.equal((await fetch(base+path+'/feedback')).status,404);
+  assert.equal((await fetch(base+'/api/v1/feedback',{headers:{Authorization:'Bearer '+one.apiKey}})).status,401);
+  const auth={Authorization:'Bearer '+firstKey};
+  assert.equal((await fetch(base+'/api/v1/send',{method:'POST',headers:{...auth,'content-type':'application/json','idempotency-key':'unauthorized'},body:JSON.stringify({message:'test'})})).status,401);
+  const listed=await (await fetch(base+'/api/v1/feedback',{headers:auth})).json();assert.equal(listed.events.length,1);assert.equal(listed.events[0].reference,'article-1');assert.equal(listed.events[0].messageId,receipt.messageId);
   assert.equal((await feedback.list(access2)).length,0);
-  const otherPath=`/api/v1/webhooks/${two.id}/${two.webhookToken}`;
-  assert.equal((await fetch(base+otherPath+'/feedback/'+listed.events[0].id+'/ack',{method:'POST'})).status,404);
-  assert.equal((await fetch(base+path+'/feedback/'+listed.events[0].id+'/ack',{method:'POST'})).status,200);
-  assert.equal((await fetch(base+path+'/feedback/'+listed.events[0].id+'/ack',{method:'POST'})).status,200);
+  assert.equal((await fetch(base+'/api/v1/feedback/'+listed.events[0].id+'/ack',{method:'POST',headers:{Authorization:'Bearer '+secondKey}})).status,404);
+  assert.equal((await fetch(base+'/api/v1/feedback/'+listed.events[0].id+'/ack',{method:'POST',headers:auth})).status,200);
+  assert.equal((await fetch(base+'/api/v1/feedback/'+listed.events[0].id+'/ack',{method:'POST',headers:auth})).status,200);
   assert.equal((await feedback.list(access)).length,0);
   const text='{"kind":"flex","card":"this must remain plain text"}';
   const plain=await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({eventId:'plain-json',message:text})});
   assert.equal(plain.status,202);assert.equal(await integrations.runNext(),true);
   assert.equal(sent.at(-1).messages[0].type,'text');assert.equal(sent.at(-1).messages[0].text,text);
+  assert.equal((await hook(event(lineId,'evt-2'))).status,200);
+  const newKey=(await feedback.issue(account,one.id)).credential;
+  assert.equal((await fetch(base+'/api/v1/feedback',{headers:auth})).status,401);
+  const afterRotate=await (await fetch(base+'/api/v1/feedback',{headers:{Authorization:'Bearer '+newKey}})).json();assert.equal(afterRotate.events.length,1);assert.equal(afterRotate.events[0].choice,'like');
+  assert.equal((await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({eventId:'after-feedback-key-rotate',message:'仍可發送'})})).status,202);
   await integrations.manage(account,one.id,'revoke');
-  assert.equal((await fetch(base+path+'/feedback')).status,401);
+  assert.equal((await fetch(base+'/api/v1/feedback',{headers:{Authorization:'Bearer '+newKey}})).status,401);
  } finally {if(server?.listening)await new Promise(r=>server.close(r));await db.close();}
 });

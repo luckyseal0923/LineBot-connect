@@ -110,7 +110,11 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
       return webhookId ? { id: webhookId, apiKey, webhookToken: tokenFor(webhookId, keyHash) } : { error: 'unavailable' };
     }
     if (action === 'revoke') {
-      const result = await db.query(`update linebot_private.integrations
+      const result = await db.query(feedback ? `with revoked as (
+        update linebot_private.integrations set enabled=false,key_hash=null,key_tail=null,revision=revision+1
+        where deleted_at is null and id=$1 and account_id=$2 returning id
+      ), removed as (delete from linebot_private.feedback_credentials f using revoked r where f.integration_id=r.id and f.account_id=$2 returning f.integration_id)
+      select id from revoked` : `update linebot_private.integrations
         set enabled=false,key_hash=null,key_tail=null,revision=revision+1
         where deleted_at is null and id=$1 and account_id=$2 returning id`, [id, accountId]);
       return result.rowCount ? { id } : { error: 'unavailable' };
