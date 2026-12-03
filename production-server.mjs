@@ -13,6 +13,7 @@ import { createVerifiedDatabaseConfig,requireEncryptedDatabaseConnection } from 
 import { createNotifications } from './notifications.mjs';
 import { createLineQuotaPoller } from './line-quota.mjs';
 import { createExternalIntegrations, hasExternalIntegrationSchema } from './external-integrations.mjs';
+import { createFlexFeedback } from './flex-feedback.mjs';
 import { createPlatformServices } from './platform-services.mjs';
 import { createGoogleSignIn } from './google-signin.mjs';
 
@@ -36,8 +37,10 @@ const recipientVault=createCredentialVault(key,{context:'line-recipient'});
 const bots=createBotStore({db,vault,tokenVault});
 const allow=createRequestLimiter({db});
 const integrationReady=await hasExternalIntegrationSchema(db);
+const flexReady=integrationReady && (await db.query(`select to_regclass('linebot_private.feedback_tokens') is not null and to_regclass('linebot_private.feedback_events') is not null and exists(select 1 from information_schema.columns where table_schema='linebot_private' and table_name='integration_jobs' and column_name='payload_kind') as available`)).rows[0]?.available===true;
+const feedback=flexReady ? createFlexFeedback({db,key}) : undefined;
 const integrations=integrationReady ? createExternalIntegrations({
- db,key,recipientVault,tokenVault,allow,messageVault:createCredentialVault(key,{context:'integration-message',maxBytes:8000})
+ db,key,recipientVault,tokenVault,allow,feedback,messageVault:createCredentialVault(key,{context:'integration-message',maxBytes:8000})
 }) : undefined;
 const notifications=createNotifications({db,key,recipientVault,tokenVault,allow,publicOrigin:PUBLIC_ORIGIN,includeIntegrations:integrationReady});
 const pollLineQuota=createLineQuotaPoller({db,tokenVault});

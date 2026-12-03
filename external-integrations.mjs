@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createLineTextSender } from './line-client.mjs';
+import { createLineMessageSender } from './line-client.mjs';
+import { buildCard, validateCard, validateShareText } from './flex-message.mjs';
+import { validateFeedback } from './flex-feedback.mjs';
 
 export const externalIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const integrationKeyPattern = /^lbc_[A-Za-z0-9_-]{43}$/;
@@ -7,6 +9,8 @@ export const webhookTokenPattern = /^wh_[A-Za-z0-9_-]{43}$/;
 const idempotencyPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 const retryDelays = [15, 60];
 const digest = value => createHash('sha256').update(value).digest('hex');
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value==='object'
+  ? Object.fromEntries(Object.keys(value).sort().filter(k=>value[k]!==undefined).map(k=>[k,canonical(value[k])])) : value;
 
 export async function hasExternalIntegrationSchema(db) {
   const { rows } = await db.query(`select
@@ -15,8 +19,8 @@ export async function hasExternalIntegrationSchema(db) {
   return rows[0]?.available === true;
 }
 
-export function createExternalIntegrations({ db, key, messageVault, recipientVault, tokenVault, allow, fetchImpl = fetch }) {
-  const sendText = createLineTextSender({ fetchImpl });
+export function createExternalIntegrations({ db, key, messageVault, recipientVault, tokenVault, allow, feedback, fetchImpl = fetch }) {
+  const sendMessage = createLineMessageSender({ fetchImpl });
   // Regenerate a send-only URL from the current key hash so rotation invalidates both credentials.
   const tokenFor = (id, keyHash) => 'wh_' + createHmac('sha256', key)
     .update(`integration-webhook:v1:${id}:${keyHash}`).digest('base64url');
@@ -180,11 +184,16 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
 
   async function enqueue(access, eventKey, message) {
     if (access.status !== 'active' || !access.enabled) return { error: 'disabled' };
+    const flex=message && typeof message==='object' && message.kind==='flex';
     if (typeof eventKey !== 'string' || !idempotencyPattern.test(eventKey) ||
-        typeof message !== 'string' || !message.trim() || message.length > 2000) return { error: 'invalid' };
+        (flex ? (!feedback || !validateCard(message.card) || (message.feedback!==undefined && !validateFeedback(message.feedback)) ||
+          (message.shareText!==undefined && !validateShareText(message.shareText))) :
+          (typeof message !== 'string' || !message.trim() || message.length > 2000))) return { error: 'invalid' };
+    const serialized=flex ? JSON.stringify(canonical({kind:'flex',card:message.card,feedback:message.feedback,shareText:message.shareText})) : message;
+    if(Buffer.byteLength(serialized)>8000) return {error:'invalid'};
 
     const requestHash = digest(eventKey);
-    const messageHash = createHmac('sha256', key).update(`integration-message:v1:${access.id}:${message}`).digest('hex');
+    const messageHash = createHmac('sha256', key).update(`${flex?'integration-flex:v1':'integration-message:v1'}:${access.id}:${serialized}`).digest('hex');
     const replay = async () => {
       const row = await readSubmission(access, { requestHash });
       if (!row) return null;
@@ -195,7 +204,7 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
     if (!await allow('external-submit') || !await allow(`external-account:${access.accountId}`) ||
         !await allow(`external-integration:${access.id}`)) return { error: 'rate_limited' };
 
-    const encryptedMessage = JSON.stringify(messageVault.seal(access.accountId, message));
+    const encryptedMessage = JSON.stringify(messageVault.seal(access.accountId, serialized));
     // Reserve the external event key once before inserting any sibling deliveries.
     const rootId=randomUUID();
     const {rows}=await db.query(`with event as (
@@ -211,20 +220,20 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
         from targets t
       ), reserved as (
         insert into linebot_private.integration_jobs
-          (notification_id,integration_id,integration_revision,source_name,request_hash,message_hash,encrypted_message,batch_id)
-        select delivery_id,id,revision,name,$5,$6,$7::jsonb,$4 from deliveries where delivery_id=$4
+          (notification_id,integration_id,integration_revision,source_name,request_hash,message_hash,encrypted_message,batch_id${feedback ? ',payload_kind' : ''})
+        select delivery_id,id,revision,name,$5,$6,$7::jsonb,$4${feedback ? ",$8::text" : ''} from deliveries where delivery_id=$4
         on conflict(integration_id,request_hash) do nothing returning notification_id
       ), siblings as (
         insert into linebot_private.integration_jobs
-          (notification_id,integration_id,integration_revision,source_name,request_hash,message_hash,encrypted_message,batch_id)
-        select delivery_id,id,revision,name,encode(sha256(convert_to('/delivery/' || delivery_id::text,'UTF8')),'hex'),$6,$7::jsonb,$4
+          (notification_id,integration_id,integration_revision,source_name,request_hash,message_hash,encrypted_message,batch_id${feedback ? ',payload_kind' : ''})
+        select delivery_id,id,revision,name,encode(sha256(convert_to('/delivery/' || delivery_id::text,'UTF8')),'hex'),$6,$7::jsonb,$4${feedback ? ",$8::text" : ''}
         from deliveries cross join reserved where delivery_id<>$4 returning notification_id
       )
       insert into linebot_private.notifications(id,account_id,bot_id,recipient_id,status)
       select delivery_id,account_id,bot_id,recipient_id,'queued' from deliveries
       where delivery_id in (select notification_id from reserved union all select notification_id from siblings)
       returning id as "messageId",status,created_at as "createdAt"`,
-      [access.id,access.accountId,access.keyHash,rootId,requestHash,messageHash,encryptedMessage]);
+      [access.id,access.accountId,access.keyHash,rootId,requestHash,messageHash,encryptedMessage,...(feedback ? [flex ? 'flex' : 'text'] : [])]);
     if (!rows.length) return await replay() || {error:'target_unavailable'};
     const receipt=rows.find(row=>row.messageId===rootId);
     return rows.length===1 ? receipt : {...receipt,deliveries:rows};
@@ -270,7 +279,7 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
         update linebot_private.notifications n set status='sending'
         from claimed where n.id=claimed.notification_id returning n.*
       )
-      select j.notification_id,j.attempts,j.encrypted_message,n.account_id,r.encrypted_line_id,b.encrypted_access_token,
+      select j.notification_id,j.attempts,j.encrypted_message,j.integration_id,j.integration_revision,to_jsonb(j)->>'payload_kind' as payload_kind,n.account_id,n.bot_id,n.recipient_id,n.created_at,r.encrypted_line_id,b.encrypted_access_token,
         (n.created_at<now()-interval '15 minutes') as expired,
         (i.enabled and i.revision=j.integration_revision and n.recipient_id=any(${assigned})
           and a.status='active' and r.active and b.enabled
@@ -303,7 +312,17 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
       return true;
     }
 
-    const result = await sendText(payload);
+    let lineMessage={type:'text',text:payload.message};
+    if(job.payload_kind==='flex') {
+      if(!feedback) {await finish(job,{status:'failed',errorCode:'feature_unavailable'});return true;}
+      let value;
+      try {value=JSON.parse(payload.message); if(!validateCard(value.card) || (value.feedback && !validateFeedback(value.feedback))) throw Error('invalid');}
+      catch {await finish(job,{status:'failed',errorCode:'invalid_card'});return true;}
+      // Database errors must retain the leased job for retry, not discard it.
+      const postbacks=value.feedback ? await feedback.prepare(job,value.feedback) : [];
+      lineMessage=buildCard(value.card,{postbacks,shareText:value.shareText});
+    }
+    const result = await sendMessage({...payload,message:lineMessage});
     if (result.status === 'unknown') {
       const delay = retryDelays[job.attempts - 1];
       await finish(job, { ...result, status: delay ? 'queued' : 'unknown', errorCode: 'line_outcome_unknown', delay });
@@ -314,5 +333,5 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
     return true;
   }
 
-  return { list, create, edit, manage, remove, authenticate, authenticateWebhook, enqueue, status, testSend, runNext };
+  return { list, create, edit, manage, remove, authenticate, authenticateWebhook, enqueue, status, testSend, runNext, feedback };
 }

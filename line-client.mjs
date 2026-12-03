@@ -39,14 +39,14 @@ export function createLineWebhookCheck({ fetchImpl = fetch } = {}) {
   };
 }
 
-export function createLineTextSender({ fetchImpl = fetch } = {}) {
-  return async function sendText({ to, token, message, requestId }) {
+export function createLineMessageSender({ fetchImpl = fetch } = {}) {
+  return async function sendMessage({ to, token, message, requestId }) {
     let response;
     try {
       response = await fetchImpl('https://api.line.me/v2/bot/message/push', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Line-Retry-Key': requestId },
-        body: JSON.stringify({ to, messages: [{ type: 'text', text: message }] }),
+        body: JSON.stringify({ to, messages: [message] }),
         redirect: 'error',
         signal: AbortSignal.timeout(10000)
       });
@@ -63,4 +63,9 @@ export function createLineTextSender({ fetchImpl = fetch } = {}) {
     const lineMessageId = accepted && typeof id === 'string' && /^[0-9]{1,64}$/.test(id) ? id : null;
     return { status, lineStatus, lineMessageId };
   };
+}
+
+export function createLineTextSender(options = {}) {
+  const send = createLineMessageSender(options);
+  return ({to, token, message, requestId}) => send({to, token, message:{type:'text',text:message}, requestId});
 }

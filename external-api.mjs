@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { externalIdPattern, integrationKeyPattern, webhookTokenPattern } from './external-integrations.mjs';
+import { validateCard, validateShareText } from './flex-message.mjs';
+import { validateFeedback } from './flex-feedback.mjs';
 
 const sendPath = '/api/v1/send';
 const webhookPrefix = '/api/v1/webhooks/';
@@ -45,6 +47,12 @@ async function readBody(req, isPrivateWebhook) {
   try {
     const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
     if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'invalid' };
+    if (Object.hasOwn(body,'card')) {
+      const keys=isPrivateWebhook ? ['eventId','card','feedback','shareText'] : ['card','feedback','shareText'];
+      if(Object.keys(body).some(k=>!keys.includes(k)) || !validateCard(body.card) || (body.feedback!==undefined && !validateFeedback(body.feedback)) ||
+         (body.shareText!==undefined && !validateShareText(body.shareText))) return {error:'invalid'};
+      return {eventId:body.eventId,card:body.card,feedback:body.feedback,shareText:body.shareText};
+    }
     if (isPrivateWebhook) return { message: body.message, eventId: body.eventId };
     if (Object.keys(body).length !== 1 || typeof body.message !== 'string') return { error: 'invalid' };
     return body;
@@ -56,12 +64,15 @@ async function readBody(req, isPrivateWebhook) {
 export function createExternalApi({ integrations, allow }) {
   return async function externalApi(req, res, path) {
     const messageId = path.startsWith(statusPrefix) ? path.slice(statusPrefix.length) : '';
-    const parts = path.startsWith(webhookPrefix) ? path.slice(webhookPrefix.length).split('/') : [];
+    const privateFeedback=/^\/api\/v1\/webhooks\/([0-9a-f-]{36})\/(wh_[A-Za-z0-9_-]{43})\/feedback(?:\/([0-9a-f-]{36})\/ack)?$/i.exec(path);
+    const parts = privateFeedback ? [privateFeedback[1],privateFeedback[2]] : path.startsWith(webhookPrefix) ? path.slice(webhookPrefix.length).split('/') : [];
     const [eventId, webhookToken] = parts;
     const webhookId = eventId?.toLowerCase();
     const isEventWebhook = parts.length <= 2 && externalIdPattern.test(webhookId);
     const isPrivateWebhook = isEventWebhook && parts.length === 2;
-    const method = path === sendPath || isEventWebhook ? 'POST' : externalIdPattern.test(messageId) ? 'GET' : null;
+    const feedbackList=path==='/api/v1/feedback' || Boolean(privateFeedback && !privateFeedback[3]);
+    const feedbackAck=/^\/api\/v1\/feedback\/([0-9a-f-]{36})\/ack$/i.exec(path) || (privateFeedback?.[3] ? [privateFeedback[0],privateFeedback[3]] : null);
+    const method = feedbackList ? 'GET' : path === sendPath || isEventWebhook || feedbackAck ? 'POST' : externalIdPattern.test(messageId) ? 'GET' : null;
     if (!method) return json(res, 404, { code: 'not_found', error: '找不到功能。' });
     if (req.method !== method) {
       return json(res, 405, { code: 'method_not_allowed', error: '請使用指定的 HTTP 方法。' }, { Allow: method });
@@ -89,6 +100,14 @@ export function createExternalApi({ integrations, allow }) {
       if (!access || (isEventWebhook && access.id !== webhookId)) return unauthorized();
       if (access.status !== 'active') return reject('disabled');
 
+      if (feedbackList || feedbackAck) {
+        if (!access.enabled) return reject('disabled');
+        if (!integrations.feedback) return unavailable();
+        if (feedbackList) return json(res,200,{events:await integrations.feedback.list(access)});
+        if (!externalIdPattern.test(feedbackAck[1])) return json(res,404,{code:'not_found',error:'找不到回報。'});
+        return await integrations.feedback.acknowledge(access,feedbackAck[1]) ? json(res,200,{acknowledged:true}) : json(res,404,{code:'not_found',error:'找不到回報。'});
+      }
+
       if (method === 'GET') {
         const result = await integrations.status(access, messageId);
         return result ? json(res, 200, result) : json(res, 404, { code: 'not_found', error: '找不到此串接的傳訊紀錄。' });
@@ -96,8 +115,8 @@ export function createExternalApi({ integrations, allow }) {
       if (!access.enabled) return reject('disabled');
       const body = await readBody(req, isPrivateWebhook);
       if (body.error) return reject(body.error);
-      const eventKey = req.headers['idempotency-key'] ?? body.eventId ?? (isPrivateWebhook ? randomUUID() : undefined);
-      const message = body.message ?? (isPrivateWebhook ? `「${access.eventName}」已觸發，請至數位平台查看。` : undefined);
+      const eventKey = req.headers['idempotency-key'] ?? body.eventId ?? (isPrivateWebhook && !body.card ? randomUUID() : undefined);
+      const message = body.card ? {kind:'flex',card:body.card,...(body.feedback && {feedback:body.feedback}),...(body.shareText && {shareText:body.shareText})} : body.message ?? (isPrivateWebhook ? `「${access.eventName}」已觸發，請至數位平台查看。` : undefined);
       const result = await integrations.enqueue(access, eventKey, message);
       if (result.error) return reject(result.error);
       const location = statusPrefix + result.messageId;

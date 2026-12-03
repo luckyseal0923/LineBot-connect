@@ -1,0 +1,66 @@
+import { createHash, createHmac } from 'node:crypto';
+import { recipientHash } from './notifications.mjs';
+const tokenPattern=/^lbc1:([A-Za-z0-9_-]{43})$/;
+const choicePattern=/^[A-Za-z0-9._:-]{1,40}$/;
+const digest=s=>createHash('sha256').update(s).digest('hex');
+export function validateFeedback(feedback) {
+  return feedback && typeof feedback==='object' && !Array.isArray(feedback)
+    && Object.keys(feedback).every(k=>['reference','choices'].includes(k))
+    && typeof feedback.reference==='string' && /^[A-Za-z0-9._:-]{1,128}$/.test(feedback.reference)
+    && Array.isArray(feedback.choices) && feedback.choices.length>=1 && feedback.choices.length<=2
+    && feedback.choices.every(c=>c && typeof c==='object' && !Array.isArray(c)
+      && Object.keys(c).every(k=>['id','label'].includes(k)) && choicePattern.test(c.id||'')
+      && typeof c.label==='string' && c.label.trim().length>0 && c.label.length<=20)
+    && new Set(feedback.choices.map(c=>c.id)).size===feedback.choices.length;
+}
+export function createFlexFeedback({db,key}) {
+  if(!db?.query || !Buffer.isBuffer(key) || key.length!==32) throw Error('Missing feedback dependencies');
+  async function prepare(job,feedback) {
+    if(!validateFeedback(feedback)) throw Error('Invalid feedback');
+    const out=[];
+    for(const choice of feedback.choices) {
+      const opaque=createHmac('sha256',key).update(`flex-feedback:v1:${job.notification_id}:${choice.id}`).digest('base64url');
+      const data='lbc1:'+opaque;
+      await db.query(`insert into linebot_private.feedback_tokens(token_hash,account_id,bot_id,recipient_id,integration_id,integration_revision,notification_id,source_reference,choice,expires_at)
+       values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz+interval '30 days') on conflict(token_hash) do nothing`,
+       [digest(data),job.account_id,job.bot_id,job.recipient_id,job.integration_id,job.integration_revision,job.notification_id,feedback.reference,choice.id,job.created_at]);
+      out.push({label:choice.label,data});
+    }
+    return out;
+  }
+  async function receive(accountId,botId,events) {
+    for(const e of events) {
+      if(e?.type!=='postback' || !tokenPattern.test(e.postback?.data||'')) continue;
+      const lineId=e.source?.userId;
+      if(e.source?.type!=='user' || !/^U[0-9a-f]{32}$/.test(lineId||'') || typeof e.webhookEventId!=='string' || !/^[A-Za-z0-9_-]{1,100}$/.test(e.webhookEventId) || !Number.isSafeInteger(e.timestamp) || e.timestamp<0) continue;
+      await db.query(`insert into linebot_private.feedback_events(account_id,integration_id,notification_id,line_event_id,source_reference,choice,occurred_at)
+       select t.account_id,t.integration_id,t.notification_id,$4,t.source_reference,t.choice,to_timestamp($5::double precision/1000)
+       from linebot_private.feedback_tokens t
+       join linebot_private.recipients r on r.id=t.recipient_id and r.account_id=t.account_id and r.bot_id=t.bot_id
+       join linebot_private.bot_credentials b on b.id=t.bot_id and b.account_id=t.account_id
+       join linebot_private.integrations i on i.id=t.integration_id and i.account_id=t.account_id
+       join linebot_private.accounts a on a.id=t.account_id
+       where t.token_hash=$1 and t.account_id=$2 and t.bot_id=$3 and t.expires_at>now()
+       and r.line_hash=$6 and r.active and b.enabled and i.enabled and i.key_hash is not null
+       and i.revision=t.integration_revision and i.deleted_at is null and a.status='active'
+       on conflict(account_id,line_event_id) do nothing`,
+       [digest(e.postback.data),accountId,botId,e.webhookEventId,e.timestamp,recipientHash(key,botId,lineId)]);
+    }
+  }
+  async function list(access) {
+    const {rows}=await db.query(`select e.id,e.source_reference as reference,e.choice,e.occurred_at as "occurredAt",e.created_at as "createdAt",e.notification_id as "messageId"
+      from linebot_private.feedback_events e join linebot_private.integrations i on i.id=e.integration_id and i.account_id=e.account_id
+      join linebot_private.accounts a on a.id=e.account_id
+      where e.integration_id=$1 and e.account_id=$2 and i.key_hash=$3 and i.enabled and i.deleted_at is null and a.status='active' and e.acknowledged_at is null
+      order by e.created_at,e.id limit 100`,[access.id,access.accountId,access.keyHash]);
+    return rows;
+  }
+  async function acknowledge(access,id) {
+    const {rowCount}=await db.query(`update linebot_private.feedback_events e set acknowledged_at=coalesce(e.acknowledged_at,now())
+      from linebot_private.integrations i,linebot_private.accounts a
+      where e.id=$4 and e.integration_id=$1 and e.account_id=$2 and i.id=e.integration_id and i.account_id=e.account_id
+      and i.key_hash=$3 and i.enabled and i.deleted_at is null and a.id=e.account_id and a.status='active'`,[access.id,access.accountId,access.keyHash,id]);
+    return rowCount===1;
+  }
+  return {prepare,receive,list,acknowledge};
+}
