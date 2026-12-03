@@ -10,6 +10,7 @@ const statusPrefix = '/api/v1/messages/';
 const maxBodyBytes = 16384;
 
 const errors = {
+  flex_paused: [503, '目前暫停接收新卡片，請稍後使用相同的事件編號重試。'],
   invalid: [400, '請提供有效的 Idempotency-Key，以及 1 至 2,000 字的 message。'],
   disabled: [403, '此串接或帳號已停用。'],
   event_conflict: [409, '同一個 Idempotency-Key 已用於不同的訊息內容。'],
@@ -53,7 +54,10 @@ async function readBody(req, isPrivateWebhook) {
          (body.shareText!==undefined && !validateShareText(body.shareText))) return {error:'invalid'};
       return {eventId:body.eventId,card:body.card,feedback:body.feedback,shareText:body.shareText};
     }
-    if (isPrivateWebhook) return { message: body.message, eventId: body.eventId };
+    if (isPrivateWebhook) {
+      if (body.message != null && typeof body.message !== 'string') return {error:'invalid'};
+      return { message: body.message, eventId: body.eventId };
+    }
     if (Object.keys(body).length !== 1 || typeof body.message !== 'string') return { error: 'invalid' };
     return body;
   } catch {
@@ -65,8 +69,12 @@ export function createExternalApi({ integrations, allow }) {
   return async function externalApi(req, res, path) {
     if(path==='/api/v1/capabilities') {
       if(req.method!=='GET') return json(res,405,{code:'method_not_allowed',error:'請使用 GET。'},{Allow:'GET'});
-      const enabled=Boolean(integrations?.feedback);
-      return json(res,200,{apiVersion:1,flex:{version:1,enabled},feedback:{version:1,enabled}});
+      try {
+        const enabled=Boolean(await integrations?.acceptingCards?.());
+        return json(res,200,{apiVersion:1,flex:{version:1,enabled},feedback:{version:1,enabled:Boolean(integrations?.feedback)}});
+      } catch {
+        return json(res,503,{code:'unavailable',error:'暫時無法確認串接能力。'});
+      }
     }
     const messageId = path.startsWith(statusPrefix) ? path.slice(statusPrefix.length) : '';
     const parts = path.startsWith(webhookPrefix) ? path.slice(webhookPrefix.length).split('/') : [];

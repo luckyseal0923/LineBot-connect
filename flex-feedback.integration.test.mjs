@@ -37,16 +37,30 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   server=createLinebotServer({accounts:{},bots:{findByWebhook:async k=>k===webhookKey?{id:bot,userId:account,enabled:true,encryptedSecret:vault.seal(account,secret),botUserId:'U'+'c'.repeat(32)}:null},vault,eventStore:async()=>{},allow,lookupBot:async()=>null,publicOrigin:'http://127.0.0.1',notifications,integrations});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const base=`http://127.0.0.1:${server.address().port}`,path=`/api/v1/webhooks/${one.id}/${one.webhookToken}`;
-  const cap=await (await fetch(base+'/api/v1/capabilities')).json();assert.deepEqual(cap,{apiVersion:1,flex:{version:1,enabled:true},feedback:{version:1,enabled:true}});
+  const capabilities=async()=>await (await fetch(base+'/api/v1/capabilities')).json();
+  const admission=async(enabled)=>{
+    await db.exec('reset role');
+    try {await db.query('update linebot_private.flex_release_settings set accept_new_cards=$1 where singleton',[enabled]);}
+    finally {await db.exec('set role linebot_runtime');}
+  };
+  assert.deepEqual(await capabilities(),{apiVersion:1,flex:{version:1,enabled:false},feedback:{version:1,enabled:true}});
+  assert.equal((await db.query("select has_table_privilege(current_user,'linebot_private.flex_release_settings','UPDATE') as writable")).rows[0].writable,false);
   const versionPage=await fetch(base+'/updates');assert.equal(versionPage.status,200);assert.match(await versionPage.text(),/LINEBOT-261204-01/);
   const body={eventId:'case-1',card:{title:'標題',summary:'摘要',url:'https://example.org/'},feedback:{reference:'article-1',choices:[{id:'like',label:'喜歡'},{id:'dislike',label:'不喜歡'}]},shareText:'標題 https://example.org/'};
   const post=()=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  assert.equal((await post()).status,503);
+  assert.equal((await db.query('select count(*)::int as n from linebot_private.integration_jobs')).rows[0].n,0);
+  await admission(true);
+  assert.equal((await capabilities()).flex.enabled,true);
   const first=await post();assert.equal(first.status,202);const receipt=await first.json();
   assert.equal((await post()).status,202);
   const reordered={...body,card:{url:'https://example.org/',summary:'摘要',title:'標題'}};
   assert.equal((await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(reordered)})).status,202);
   assert.equal((await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...body,card:{...body.card,title:'另一個標題'}})})).status,409);
   assert.equal((await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...body,eventId:undefined})})).status,400);
+  await admission(false);
+  assert.equal((await post()).status,202);
+  assert.equal((await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...body,eventId:'paused-card'})})).status,503);
   assert.equal(await integrations.runNext(),true);
   await db.query('update linebot_private.integration_jobs set next_attempt_at=now() where notification_id=$1',[receipt.messageId]);
   assert.equal(await integrations.runNext(),true);

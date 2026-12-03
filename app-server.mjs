@@ -9,7 +9,14 @@ import { createExternalApi } from './external-api.mjs';
 export function createLinebotServer({accounts,bots,vault,eventStore,allow,lookupBot,publicOrigin,notifications,checkWebhook,integrations,platforms,recipientJoin,googleSignIn,supportDb,adminOrigin}) {
  const api=createIndependentApi({accounts,bots,allow,lookupBot,publicOrigin,notifications,checkWebhook,integrations,platforms,recipientJoin,supportDb,googleLogin:Boolean(googleSignIn)});
  const externalApi=createExternalApi({integrations,allow});
- const webhook=createWebhookHandler({findBot:bots.findByWebhook,vault,handleEvents:async(account,events,bot)=>{await eventStore(account,events);if(notifications)await notifications.pair(account,bot,events);if(integrations?.feedback)await integrations.feedback.receive(account,bot,events);}});
+ const webhook=createWebhookHandler({findBot:bots.findByWebhook,vault,handleEvents:async(account,events,bot)=>{
+  await eventStore(account,events);
+  if(notifications) await notifications.pair(account,bot,events);
+  if(integrations?.feedback) await integrations.feedback.receive(account,bot,events);
+  else if(events.some(e=>e?.type==='postback' && /^lbc1:[A-Za-z0-9_-]{43}$/.test(e.postback?.data||''))) {
+   throw Error('Feedback storage unavailable');
+  }
+ }});
  const root=fileURLToPath(new URL('./public/',import.meta.url));
  const files=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/styles.css',['styles.css','text/css; charset=utf-8']]]);
  for (const [path,type] of [['/recipient-join.js','text/javascript'],['/recipient-join.css','text/css']]) files.set(path,[path.slice(1),type+'; charset=utf-8']);

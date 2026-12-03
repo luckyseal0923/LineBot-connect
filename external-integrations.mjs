@@ -21,6 +21,10 @@ export async function hasExternalIntegrationSchema(db) {
 
 export function createExternalIntegrations({ db, key, messageVault, recipientVault, tokenVault, allow, feedback, fetchImpl = fetch }) {
   const sendMessage = createLineMessageSender({ fetchImpl });
+  const enabledCards = 'select 1 from linebot_private.flex_release_settings where singleton and accept_new_cards';
+  async function acceptingCards() {
+    return Boolean(feedback) && (await db.query(enabledCards)).rows.length === 1;
+  }
   // Regenerate a send-only URL from the current key hash so rotation invalidates both credentials.
   const tokenFor = (id, keyHash) => 'wh_' + createHmac('sha256', key)
     .update(`integration-webhook:v1:${id}:${keyHash}`).digest('base64url');
@@ -189,6 +193,7 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
   async function enqueue(access, eventKey, message) {
     if (access.status !== 'active' || !access.enabled) return { error: 'disabled' };
     const flex=message && typeof message==='object' && message.kind==='flex';
+    if (flex && !feedback) return {error:'flex_paused'};
     if (typeof eventKey !== 'string' || !idempotencyPattern.test(eventKey) ||
         (flex ? (!feedback || !validateCard(message.card) || (message.feedback!==undefined && !validateFeedback(message.feedback)) ||
           (message.shareText!==undefined && !validateShareText(message.shareText))) :
@@ -213,7 +218,7 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
     const rootId=randomUUID();
     const {rows}=await db.query(`with event as (
         select i.* from linebot_private.integrations i join linebot_private.accounts a on a.id=i.account_id
-        where i.id=$1 and i.account_id=$2 and i.key_hash=$3 and i.enabled and a.status='active' for share of i
+        where i.id=$1 and i.account_id=$2 and i.key_hash=$3 and i.enabled and a.status='active' ${flex ? 'and exists ('+enabledCards+')' : ''} for share of i
       ), targets as (
         select i.id,i.revision,i.name,i.account_id,r.id as recipient_id,r.bot_id
         from event i ${eventBotJoins} join linebot_private.recipients r
@@ -238,7 +243,12 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
       where delivery_id in (select notification_id from reserved union all select notification_id from siblings)
       returning id as "messageId",status,created_at as "createdAt"`,
       [access.id,access.accountId,access.keyHash,rootId,requestHash,messageHash,encryptedMessage,...(feedback ? [flex ? 'flex' : 'text'] : [])]);
-    if (!rows.length) return await replay() || {error:'target_unavailable'};
+    if (!rows.length) {
+      const prior = await replay();
+      if (prior) return prior;
+      if (flex && !await acceptingCards()) return {error:'flex_paused'};
+      return {error:'target_unavailable'};
+    }
     const receipt=rows.find(row=>row.messageId===rootId);
     return rows.length===1 ? receipt : {...receipt,deliveries:rows};
 
@@ -274,7 +284,8 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
   async function runNext() {
     // A lease allows another worker to recover after a crash without changing the LINE retry key.
     const { rows } = await db.query(`with due as (
-        select notification_id from linebot_private.integration_jobs where next_attempt_at<=now()
+        select notification_id from linebot_private.integration_jobs as pending where next_attempt_at<=now()
+        ${feedback ? '' : "and coalesce(to_jsonb(pending)->>'payload_kind','text')='text'"}
         order by next_attempt_at,notification_id limit 1 for update skip locked
       ), claimed as (
         update linebot_private.integration_jobs j set attempts=j.attempts+1,next_attempt_at=now()+interval '45 seconds'
@@ -337,5 +348,5 @@ export function createExternalIntegrations({ db, key, messageVault, recipientVau
     return true;
   }
 
-  return { list, create, edit, manage, remove, authenticate, authenticateWebhook, enqueue, status, testSend, runNext, feedback };
+  return { list, create, edit, manage, remove, authenticate, authenticateWebhook, enqueue, status, testSend, runNext, feedback, acceptingCards };
 }

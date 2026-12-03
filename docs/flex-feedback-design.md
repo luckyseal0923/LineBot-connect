@@ -1,6 +1,6 @@
-# 卡片通知與按鈕回報：隔離版 API 契約
+# 卡片通知與按鈕回報 API v1
 
-此契約只適用本隔離分支，尚未部署或在真實 LINE 環境驗收。沿用目前純文字通知及 LINE webhook，不開放任意 LINE Flex JSON 或自訂回呼網址。可用標題、摘要、標籤與按鈕表達不同平台的內容。
+各平台可用標題、摘要、標籤與按鈕組成卡片。請先查詢正式站能力，再使用既有串接發送。既有純文字通知和 LINE webhook 使用原網址。
 
 ## 不發送通知的能力檢查
 
@@ -53,6 +53,8 @@ node feedback-key-cli.mjs issue <帳號 UUID> <串接 UUID> /已存在的私有�
 **目前僅支援 LINE 一對一對話回報。** 即使群組事件帶有已配對使用者的 `userId`，其 `source.type` 為 `group` 或 `room` 時也不建立回報；HTTP 200 僅代表 webhook 已接收，不代表產生有效回報。已授權私人審稿群組目前也不例外；群組授權、群組與使用者身分核對、成員變更及權限撤銷尚未設計或驗收，不能將此 API 當作群組回報功能使用。
 
 ## 上線前必要事項
+
+遷移 030 的初始狀態會暫停接收新卡片。先部署新版並確認舊工作程序已結束，從正式能力端點確認 `flex.enabled=false`、`feedback.enabled=true`，再由資料庫管理者執行 `UPDATE linebot_private.flex_release_settings SET accept_new_cards=true WHERE singleton AND NOT accept_new_cards RETURNING accept_new_cards;`。再次查能力端點確認兩項均已開啟。若需暫停，將同一欄位設為 false。新版會繼續送出已排隊的通知並處理已發出的按鈕。已有卡片排隊或有效按鈕時，保留能處理 Flex 的版本運行。
 
 1. 唯讀核對 Coolify 正式容器的 commit、設定及 `linebot_private` 的現有 migrations、角色權限與備份／還原；首頁與遠端 HEAD 不一致，不得直接以 HEAD 覆蓋。
 2. 人工審核 `db/030_flex_feedback.sql`、容量及營運保留政策；此 migration 加入私有資料表及一個有預設值的佇列欄位。先在同版本的獨立資料庫測試升級與回復，再排定正式套用。程式偵測不到 migration 時關閉卡片及回報能力，既有文字路徑仍可使用。

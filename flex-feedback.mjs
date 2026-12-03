@@ -9,7 +9,7 @@ export function validateFeedback(feedback) {
     && typeof feedback.reference==='string' && /^[A-Za-z0-9._:-]{1,128}$/.test(feedback.reference)
     && Array.isArray(feedback.choices) && feedback.choices.length>=1 && feedback.choices.length<=2
     && feedback.choices.every(c=>c && typeof c==='object' && !Array.isArray(c)
-      && Object.keys(c).every(k=>['id','label'].includes(k)) && choicePattern.test(c.id||'')
+      && Object.keys(c).every(k=>['id','label'].includes(k)) && typeof c.id==='string' && choicePattern.test(c.id)
       && typeof c.label==='string' && c.label.trim().length>0 && c.label.length<=20)
     && new Set(feedback.choices.map(c=>c.id)).size===feedback.choices.length;
 }
@@ -60,9 +60,13 @@ export function createFlexFeedback({db,key}) {
        join linebot_private.recipients r on r.id=t.recipient_id and r.account_id=t.account_id and r.bot_id=t.bot_id
        join linebot_private.bot_credentials b on b.id=t.bot_id and b.account_id=t.account_id
        join linebot_private.integrations i on i.id=t.integration_id and i.account_id=t.account_id
+       left join linebot_private.platform_services p on p.id=i.platform_id and p.account_id=i.account_id
+       left join linebot_private.recipients original on original.id=i.recipient_id and original.account_id=i.account_id
        join linebot_private.accounts a on a.id=t.account_id
        where t.token_hash=$1 and t.account_id=$2 and t.bot_id=$3 and t.expires_at>now()
        and r.line_hash=$6 and r.active and b.enabled and i.enabled and i.key_hash is not null
+       and r.id=any(array_remove(array_prepend(i.recipient_id,i.extra_recipient_ids),null))
+       and t.bot_id=case when i.platform_id is null then original.bot_id else p.bot_id end
        and i.revision=t.integration_revision and i.deleted_at is null and a.status='active'
        on conflict(account_id,line_event_id) do nothing`,
        [digest(e.postback.data),accountId,botId,e.webhookEventId,e.timestamp,recipientHash(key,botId,lineId)]);
