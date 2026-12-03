@@ -49,4 +49,4 @@
  for (const page of ['about','privacy','terms','updates']) files.set('/'+page,[page+'.html','text/html; charset=utf-8']);
 ```
 
-新增的公告頁完整程式碼見 `public/updates.html`；此版本目前只在隔離工作區，尚未發布。
+公告頁完整程式碼見 `public/updates.html`。LINEBOT-261204-01 首次提供公告入口。LINEBOT-261204-02 加入對話內的按鈕回覆，首頁頁尾顯示最新版本，公告頁保留兩筆歷史紀錄。

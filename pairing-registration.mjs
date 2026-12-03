@@ -1,6 +1,6 @@
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import QRCode from 'qrcode';
-import { createLineBotLookup } from './line-client.mjs';
+import { createLineBotLookup, sendLineReply } from './line-client.mjs';
 import { readRecipientDetails, recipientName } from './recipient-details.mjs';
 
 const ticketPattern = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/;
@@ -98,17 +98,7 @@ export function createPairingRegistration({db, key, allow, publicOrigin, recipie
       message={type:'text',text:'配對碼無效、已過期或已使用。請核對數字，或向邀請人索取新配對碼。'};
     }
     const token=tokenVault.open(account,encryptedToken);
-    const res=await fetchImpl('https://api.line.me/v2/bot/message/reply',{
-      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-      body:JSON.stringify({replyToken,messages:[message]}),redirect:'error',signal:AbortSignal.timeout(8000)
-    });
-    if (!res.ok) {
-      const error=await res.json().catch(()=>({}));
-      // LINE also returns this after a successful reply whose response was lost.
-      if (res.status===400 && error?.message==='Invalid reply token') return;
-      throw Error('LINE reply unavailable');
-    }
-    if (res.body) await res.body.cancel();
+    await sendLineReply({accessToken:token,replyToken,message,fetchImpl});
   }
 
   async function handle(req,res) {

@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { recipientHash } from './notifications.mjs';
+import { sendLineReply } from './line-client.mjs';
 const tokenPattern=/^lbc1:([A-Za-z0-9_-]{43})$/;
 const choicePattern=/^[A-Za-z0-9._:-]{1,40}$/;
 const digest=s=>createHash('sha256').update(s).digest('hex');
@@ -13,7 +14,7 @@ export function validateFeedback(feedback) {
       && typeof c.label==='string' && c.label.trim().length>0 && c.label.length<=20)
     && new Set(feedback.choices.map(c=>c.id)).size===feedback.choices.length;
 }
-export function createFlexFeedback({db,key}) {
+export function createFlexFeedback({db,key,tokenVault,fetchImpl=fetch}) {
   if(!db?.query || !Buffer.isBuffer(key) || key.length!==32) throw Error('Missing feedback dependencies');
   async function issue(accountId,integrationId, suppliedCredential) {
     const credential=suppliedCredential ?? 'fbk_'+randomBytes(32).toString('base64url');
@@ -50,12 +51,13 @@ export function createFlexFeedback({db,key}) {
     return out;
   }
   async function receive(accountId,botId,events) {
+    let replyFailed=false;
     for(const e of events) {
       if(e?.type!=='postback' || !tokenPattern.test(e.postback?.data||'')) continue;
       const lineId=e.source?.userId;
       if(e.source?.type!=='user' || !/^U[0-9a-f]{32}$/.test(lineId||'') || typeof e.webhookEventId!=='string' || !/^[A-Za-z0-9_-]{1,100}$/.test(e.webhookEventId) || !Number.isSafeInteger(e.timestamp) || e.timestamp<0) continue;
-      await db.query(`insert into linebot_private.feedback_events(account_id,integration_id,notification_id,line_event_id,source_reference,choice,occurred_at)
-       select t.account_id,t.integration_id,t.notification_id,$4,t.source_reference,t.choice,to_timestamp($5::double precision/1000)
+      const {rows}=await db.query(`with permitted as (
+       select t.account_id,t.integration_id,t.notification_id,t.source_reference,t.choice,b.encrypted_access_token
        from linebot_private.feedback_tokens t
        join linebot_private.recipients r on r.id=t.recipient_id and r.account_id=t.account_id and r.bot_id=t.bot_id
        join linebot_private.bot_credentials b on b.id=t.bot_id and b.account_id=t.account_id
@@ -68,9 +70,22 @@ export function createFlexFeedback({db,key}) {
        and r.id=any(array_remove(array_prepend(i.recipient_id,i.extra_recipient_ids),null))
        and t.bot_id=case when i.platform_id is null then original.bot_id else p.bot_id end
        and i.revision=t.integration_revision and i.deleted_at is null and a.status='active'
-       on conflict(account_id,line_event_id) do nothing`,
-       [digest(e.postback.data),accountId,botId,e.webhookEventId,e.timestamp,recipientHash(key,botId,lineId)]);
+      ), saved as (
+       insert into linebot_private.feedback_events(account_id,integration_id,notification_id,line_event_id,source_reference,choice,occurred_at)
+       select account_id,integration_id,notification_id,$4,source_reference,choice,to_timestamp($5::double precision/1000) from permitted
+       on conflict(account_id,line_event_id) do nothing returning id
+      ) select p.encrypted_access_token from permitted p where exists(select 1 from saved)
+       or ($7::boolean and exists(select 1 from linebot_private.feedback_events f where f.account_id=p.account_id
+          and f.line_event_id=$4 and f.integration_id=p.integration_id and f.notification_id=p.notification_id and f.choice=p.choice))`,
+       [digest(e.postback.data),accountId,botId,e.webhookEventId,e.timestamp,recipientHash(key,botId,lineId),e.deliveryContext?.isRedelivery===true]);
+      if (rows.length && tokenVault && typeof e.replyToken==='string' && e.replyToken.length>0 && e.mode!=='standby') {
+        try {
+          await sendLineReply({accessToken:tokenVault.open(accountId,rows[0].encrypted_access_token),
+            replyToken:e.replyToken,message:{type:'text',text:'已收到並記錄你的回報，謝謝！'},fetchImpl});
+        } catch { replyFailed=true; }
+      }
     }
+    if (replyFailed) throw Error('LINE feedback reply unavailable');
   }
   async function list(access) {
     const {rows}=await db.query(`select e.id,e.source_reference as reference,e.choice,e.occurred_at as "occurredAt",e.created_at as "createdAt",e.notification_id as "messageId"

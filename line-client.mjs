@@ -39,6 +39,20 @@ export function createLineWebhookCheck({ fetchImpl = fetch } = {}) {
   };
 }
 
+export async function sendLineReply({accessToken, replyToken, message, fetchImpl=fetch}) {
+  const response=await fetchImpl('https://api.line.me/v2/bot/message/reply',{
+    method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},
+    body:JSON.stringify({replyToken,messages:[message]}),redirect:'error',signal:AbortSignal.timeout(8000)
+  });
+  if (!response.ok) {
+    const error=await response.json().catch(()=>({}));
+    // LINE also returns this if the single-use reply was delivered before a timeout.
+    if (response.status===400 && error?.message==='Invalid reply token') return;
+    throw Error('LINE reply unavailable');
+  }
+  if (response.body) await response.body.cancel();
+}
+
 export function createLineMessageSender({ fetchImpl = fetch } = {}) {
   return async function sendMessage({ to, token, message, requestId }) {
     let response;

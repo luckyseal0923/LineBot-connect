@@ -24,7 +24,20 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   await db.query(`insert into linebot_private.bot_credentials(id,account_id,bot_user_id,bot_name,encrypted_secret,encrypted_access_token,enabled) values($1,$2,$3,'Bot',$4,$5,true)`,[bot,account,'U'+'c'.repeat(32),JSON.stringify(vault.seal(account,secret)),JSON.stringify(tokenVault.seal(account,'test-token'))]);
   for(const [id,user] of [[recipient,lineId],[other,'U'+'b'.repeat(32)]]) await db.query(`insert into linebot_private.recipients(id,account_id,bot_id,line_hash,encrypted_line_id,label) values($1,$2,$3,$4,$5,'Test')`,[id,account,bot,recipientHash(key,bot,user),JSON.stringify(recipientVault.seal(account,user))]);
   await db.exec('set role linebot_runtime');
-  const sent=[],allow=async()=>true,feedback=createFlexFeedback({db,key});
+  const sent=[],allow=async()=>true,replyTokens=new Set();
+  let failReplyOnce=true;
+  const feedback=createFlexFeedback({db,key,tokenVault,fetchImpl:async(url,options)=>{
+    assert.equal(url,'https://api.line.me/v2/bot/message/reply');
+    assert.equal(options.headers.Authorization,'Bearer test-token');
+    const {replyToken,messages}=JSON.parse(options.body);
+    assert.deepEqual(messages,[{type:'text',text:'已收到並記錄你的回報，謝謝！'}]);
+    const {rows}=await db.query('select id from linebot_private.feedback_events where account_id=$1 and line_event_id=$2',[account,replyToken.slice('reply-'.length)]);
+    assert.equal(rows.length,1);
+    if (replyToken==='reply-evt-2' && failReplyOnce) {failReplyOnce=false;return new Response('{}',{status:503});}
+    if (replyTokens.has(replyToken)) return Response.json({message:'Invalid reply token'},{status:400});
+    replyTokens.add(replyToken);
+    return Response.json({});
+  }});
   const retryKeys=[];
   const integrations=createExternalIntegrations({db,key,messageVault,recipientVault,tokenVault,allow,feedback,fetchImpl:async(url,options)=>{sent.push(JSON.parse(options.body));retryKeys.push(options.headers['X-Line-Retry-Key']);if(sent.length===1)throw Error('timeout');return new Response('{}',{status:409,headers:{'x-line-accepted-request-id':'accepted'}});}});
   const one=await integrations.create(account,{name:'A',recipientId:recipient},bot),two=await integrations.create(account,{name:'B',recipientId:other},bot);
@@ -45,7 +58,9 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   };
   assert.deepEqual(await capabilities(),{apiVersion:1,flex:{version:1,enabled:false},feedback:{version:1,enabled:true}});
   assert.equal((await db.query("select has_table_privilege(current_user,'linebot_private.flex_release_settings','UPDATE') as writable")).rows[0].writable,false);
-  const versionPage=await fetch(base+'/updates');assert.equal(versionPage.status,200);assert.match(await versionPage.text(),/LINEBOT-261204-01/);
+  const versionPage=await fetch(base+'/updates');assert.equal(versionPage.status,200);
+  const versionHistory=await versionPage.text();
+  assert.match(versionHistory,/LINEBOT-261204-02[\s\S]*已收到並記錄你的回報[\s\S]*LINEBOT-261204-01/);
   const body={eventId:'case-1',card:{title:'標題',summary:'摘要',url:'https://example.org/'},feedback:{reference:'article-1',choices:[{id:'like',label:'喜歡'},{id:'dislike',label:'不喜歡'}]},shareText:'標題 https://example.org/'};
   const post=()=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   assert.equal((await post()).status,503);
@@ -67,7 +82,7 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   assert.equal(sent.length,2);assert.equal(sent[0].messages[0].type,'flex');
   assert.equal(retryKeys[0],retryKeys[1]);assert.deepEqual(sent[0],sent[1]);
   const actions=sent[0].messages[0].contents.footer.contents.map(x=>x.action),data=actions.find(a=>a.type==='postback').data;
-  const event=(user,id)=>({destination:'U'+'c'.repeat(32),events:[{type:'postback',webhookEventId:id,timestamp:Date.now(),source:{type:'user',userId:user},postback:{data}}]});
+  const event=(user,id)=>({destination:'U'+'c'.repeat(32),events:[{type:'postback',webhookEventId:id,replyToken:'reply-'+id,timestamp:Date.now(),source:{type:'user',userId:user},postback:{data}}]});
   const hook=async(obj,valid=true)=>{const raw=JSON.stringify(obj),signature=createHmac('sha256',valid?secret:'wrong').update(raw).digest('base64');return fetch(base+'/webhooks/line/'+webhookKey,{method:'POST',headers:{'x-line-signature':signature},body:raw});};
   assert.equal((await hook(event(lineId,'evt-bad-sign'),false)).status,401);
   assert.equal((await hook(event('U'+'b'.repeat(32),'evt-wrong-user'))).status,200);
@@ -75,8 +90,10 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   assert.equal((await hook(groupEvent)).status,200);
   await feedback.receive(account,randomUUID(),event(lineId,'evt-wrong-bot').events);
   assert.equal((await feedback.list(access)).length,0);
+  assert.equal(replyTokens.size,0);
   const duplicate=await Promise.all([hook(event(lineId,'evt-1')),hook(event(lineId,'evt-1'))]);
   assert.deepEqual(duplicate.map(response=>response.status),[200,200]);
+  assert.deepEqual([...replyTokens],['reply-evt-1']);
   assert.equal((await fetch(base+path+'/feedback')).status,404);
   assert.equal((await fetch(base+'/api/v1/feedback',{headers:{Authorization:'Bearer '+one.apiKey}})).status,401);
   const auth={Authorization:'Bearer '+firstKey};
@@ -91,7 +108,13 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   const plain=await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({eventId:'plain-json',message:text})});
   assert.equal(plain.status,202);assert.equal(await integrations.runNext(),true);
   assert.equal(sent.at(-1).messages[0].type,'text');assert.equal(sent.at(-1).messages[0].text,text);
-  assert.equal((await hook(event(lineId,'evt-2'))).status,200);
+  const retry=event(lineId,'evt-2');
+  assert.equal((await hook(retry)).status,503);
+  assert.equal((await feedback.list(access)).length,1);
+  retry.events[0].deliveryContext={isRedelivery:true};
+  assert.equal((await hook(retry)).status,200);
+  assert.equal((await hook(retry)).status,200);
+  assert.deepEqual([...replyTokens],['reply-evt-1','reply-evt-2']);
   const newKey=(await feedback.issue(account,one.id)).credential;
   assert.equal((await fetch(base+'/api/v1/feedback',{headers:auth})).status,401);
   const afterRotate=await (await fetch(base+'/api/v1/feedback',{headers:{Authorization:'Bearer '+newKey}})).json();assert.equal(afterRotate.events.length,1);assert.equal(afterRotate.events[0].choice,'like');

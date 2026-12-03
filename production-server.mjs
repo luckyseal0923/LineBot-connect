@@ -43,7 +43,7 @@ const flexReady=integrationReady && (await db.query(`select
  and to_regclass('linebot_private.feedback_tokens') is not null
  and to_regclass('linebot_private.feedback_events') is not null
  and exists(select 1 from information_schema.columns where table_schema='linebot_private' and table_name='integration_jobs' and column_name='payload_kind') as available`)).rows[0]?.available===true;
-const feedback=flexReady ? createFlexFeedback({db,key}) : undefined;
+const feedback=flexReady ? createFlexFeedback({db,key,tokenVault}) : undefined;
 const integrations=integrationReady ? createExternalIntegrations({
  db,key,recipientVault,tokenVault,allow,feedback,messageVault:createCredentialVault(key,{context:'integration-message',maxBytes:8000})
 }) : undefined;
