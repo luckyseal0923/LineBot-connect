@@ -8,6 +8,8 @@
 
 補充唯讀檢查：本機未找到可直接用於此服務的資料庫連線環境設定；既有的臨時 SSH 金鑰驗證遭拒，未變更權限。Coolify 的 `supabase-test` 服務顯示資料庫有 data 與 config 兩個儲存卷；該服務的 Backups 頁顯示 0 個排程、0 次執行。這只說明該頁未列出 Coolify 備份，不代表沒有其他備份，也仍不能證實這是接線站實際資料庫。須由管理員核對實際資料庫目標及其他備份來源，並驗證還原。
 
+使用者登入 `supabase-test` 後，以 SQL Editor 的 `postgres` 角色執行唯讀系統目錄查詢：PostgreSQL 版本 15.8；`linebot_private`、`integrations`、`integration_jobs` 存在；`revision`、`extra_recipient_ids`、`batch_id`、`deleted_at`、`integration_revision`、`encrypted_message`、`line_hash`、`bot_user_id` 等受檢欄位存在；`linebot_runtime` 存在並具有 integration_jobs 的 SELECT、INSERT、UPDATE 權限。`feedback_credentials`、`feedback_tokens`、`feedback_events`、`payload_kind` 與 `feedback_pending_idx` 不存在。以上未讀取業務資料，不等於完整遷移相容性或備份驗證，也不能單靠表名證實此資料庫就是正式容器連線目標。SQL Editor 自動建立了私人查詢 `Untitled query 908`，內容僅為最後一條結構查詢。
+
 ## 資料庫唯讀結構核對
 
 由具有授權的資料庫管理人員在確認的接線站資料庫中執行下列唯讀 SQL；只回傳物件存在與權限狀態，不查使用者、通知、設定值或憑證。若不允許 SQL editor 使用交易指令，依平台安全方式只執行兩條 SELECT。
