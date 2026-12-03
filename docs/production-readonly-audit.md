@@ -2,7 +2,9 @@
 
 本文件不包含任何金鑰或使用者紀錄。先在 Coolify 開啟負責 `linebot-next.wfhai.org` 的應用，核對資源名稱、Git 儲存庫、分支、最後成功部署的 commit、目前執行狀態及資料庫連結；勿展開或複製環境變數內容。確定正式服務後才進行後續動作。
 
-截至本次公開唯讀檢查，首頁、`app.js` 與 `styles.css` 曾和 Git `3f09ce3` 的對應內容一致；這不能證明後端、容器或資料庫版本。公開能力端點回 404；遠端分支 HEAD 為 `715e751`。兩個 commit 不等同目前執行中的後端版本。
+2026-12-04 唯讀檢查：Coolify 的 `LINEBOT-Next-Draft` 網域設定將 `linebot-next.wfhai.org` 指向 web 服務；部署紀錄中最新成功項目是 `3f09ce3`，Git 來源為 `luckyseal0923/LineBot-connect` 的 `codex/linebot-notifications` 分支，設定的 commit 為 HEAD。首頁、`app.js` 與 `styles.css` 也和 `3f09ce3` 相符。Coolify 顯示容器 Running (no healthcheck)，這是平台狀態，不等於全面功能驗證。公開能力端點回 404，分支 HEAD 為 `715e751`，尚未顯示該版本部署成功。
+
+資料庫仍未核對：Coolify 的容器終端一直顯示 connecting，頁面同時提示無法連接即時服務。`supabase-test` 服務的 DB 資源顯示 Running (healthy)，但尚未驗證它是接線站實際連線的資料庫，也不能由此判定 schema、遷移或備份狀態。其管理入口本次未能開啟。不得據此套用 migration。
 
 ## 資料庫唯讀結構核對
 

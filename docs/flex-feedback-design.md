@@ -50,6 +50,8 @@ node feedback-key-cli.mjs issue <帳號 UUID> <串接 UUID> /已存在的私有�
 
 按鈕 token 綁定通知、收件者、Bot、帳號、串接與版本，有效期 30 天。LINE 簽章與 Bot destination 驗證後，僅允許原本已配對、仍啟用的個人收件者回報；群組來源、其他使用者代按、串接停用或重設後的舊按鈕不記錄。按鈕資料不含私密網址或金鑰。分享按鈕使用 LINE URL scheme，讓使用者選擇對象，分享文字與網址而非完整 Flex 卡片；不主動向群組或 OpenChat 發送。
 
+**目前僅支援 LINE 一對一對話回報。** 即使群組事件帶有已配對使用者的 `userId`，其 `source.type` 為 `group` 或 `room` 時也不建立回報；HTTP 200 僅代表 webhook 已接收，不代表產生有效回報。已授權私人審稿群組目前也不例外；群組授權、群組與使用者身分核對、成員變更及權限撤銷尚未設計或驗收，不能將此 API 當作群組回報功能使用。
+
 ## 上線前必要事項
 
 1. 唯讀核對 Coolify 正式容器的 commit、設定及 `linebot_private` 的現有 migrations、角色權限與備份／還原；首頁與遠端 HEAD 不一致，不得直接以 HEAD 覆蓋。

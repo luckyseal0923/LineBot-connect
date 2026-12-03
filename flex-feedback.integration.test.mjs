@@ -57,6 +57,8 @@ test('Flex private webhook, signed recipient postback, retry, scoped polling and
   const hook=async(obj,valid=true)=>{const raw=JSON.stringify(obj),signature=createHmac('sha256',valid?secret:'wrong').update(raw).digest('base64');return fetch(base+'/webhooks/line/'+webhookKey,{method:'POST',headers:{'x-line-signature':signature},body:raw});};
   assert.equal((await hook(event(lineId,'evt-bad-sign'),false)).status,401);
   assert.equal((await hook(event('U'+'b'.repeat(32),'evt-wrong-user'))).status,200);
+  const groupEvent=event(lineId,'evt-group');groupEvent.events[0].source={type:'group',groupId:'C'+'a'.repeat(32),userId:lineId};
+  assert.equal((await hook(groupEvent)).status,200);
   await feedback.receive(account,randomUUID(),event(lineId,'evt-wrong-bot').events);
   assert.equal((await feedback.list(access)).length,0);
   const duplicate=await Promise.all([hook(event(lineId,'evt-1')),hook(event(lineId,'evt-1'))]);
