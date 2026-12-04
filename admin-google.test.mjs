@@ -54,6 +54,18 @@ test('admin OAuth binds each authorized mailbox to its own Google identity and s
       assert.equal((await signIn(denied)).Location,'/#overview?google=disabled');
     assert.equal((await signIn({...a,email_verified:false})).Location,'/#overview?google=identity');
     assert.equal((await signIn(a,{badState:true})).Location,'/#overview?google=expired');
+    const silent=await request('/auth/google/start',new URLSearchParams({login_hint:personal}));
+    const silentParams=new URL(silent.Location).searchParams;
+    assert.equal(silentParams.get('prompt'),'none');
+    assert.equal(silentParams.get('login_hint'),personal);
+    const silentCookie=silent['Set-Cookie'].split(';')[0];
+    const silentQuery=new URLSearchParams({code:'fixture',state:silentParams.get('state')});
+    claims={...a,nonce:silentParams.get('nonce'),email_verified:true};
+    assert.equal((await request('/auth/google/callback',silentQuery,silentCookie)).Location,'/#overview');
+    claims={...b,nonce:silentParams.get('nonce'),email_verified:true};
+    assert.equal((await request('/auth/google/callback',silentQuery,silentCookie)).Location,'/#overview?google=identity');
+    const declined=new URLSearchParams({error:'interaction_required',state:silentParams.get('state')});
+    assert.equal((await request('/auth/google/callback',declined,silentCookie)).Location,'/#overview?google=reauth');
     await auth.logout(one.token);assert.equal(await auth.session(one.token),null);
     await db.exec("reset role; update linebot_private.admin_auth set enabled=false where username='two'; set role linebot_admin_auth");
     assert.equal(await auth.session(two.token),null);

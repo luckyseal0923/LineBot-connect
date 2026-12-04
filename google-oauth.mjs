@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { OAuth2Client } from 'google-auth-library';
 
 const callbackPath = '/auth/google/callback';
-const flowPattern = /^((?:admin_)?[A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})\.(\d{10})\.([A-Za-z0-9_-]{43})$/;
+const flowPattern = /^((?:admin_)?[A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})\.(\d{10})(?:\.([A-Za-z0-9_-]+))?\.([A-Za-z0-9_-]{43})$/;
 const fresh = () => randomBytes(32).toString('base64url');
 
 function verifiedIdentity(claims, nonce) {
@@ -57,7 +57,9 @@ export function createGoogleOAuth({ login, sessionCookie, successPath, errorPath
       if (path === '/auth/google/start') {
         if (!await allow(admin ? 'admin-login' : 'login')) return failure(res, 'busy');
         const state = (admin ? 'admin_' : '') + fresh(), nonce = fresh(), verifier = fresh();
-        const flow = [state,nonce,verifier,now + 600].join('.');
+        const hint = admin ? query.get('login_hint')?.toLowerCase() : null;
+        if (hint && (hint.length > 254 || !/^[^\s@\0]+@[^\s@\0]+\.[^\s@\0]+$/.test(hint))) return failure(res, 'identity');
+        const flow = [state,nonce,verifier,now + 600, ...(hint ? [Buffer.from(hint).toString('base64url')] : [])].join('.');
         const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
         auth.search = new URLSearchParams({
           client_id: clientId, redirect_uri: redirectUri, response_type: 'code',
@@ -65,16 +67,20 @@ export function createGoogleOAuth({ login, sessionCookie, successPath, errorPath
           code_challenge: createHash('sha256').update(verifier).digest('base64url'),
           code_challenge_method: 'S256'
         });
+        if (hint) {
+          auth.searchParams.set('prompt', 'none');
+          auth.searchParams.set('login_hint', hint);
+        }
         return redirect(res, auth.href, cookie(flow + '.' + sign(flow), 600));
       }
 
       const saved = (req.headers.cookie || '').split(/;\s*/).find(field => field.startsWith(flowCookie + '='));
       const match = flowPattern.exec(saved?.slice(flowCookie.length + 1) || '');
       if (!match || (match[1].length > 43) !== admin) return failure(res, 'expired');
-      const [, state, nonce, verifier, expiry, mac] = match;
-      if (!timingSafeEqual(Buffer.from(mac), Buffer.from(sign([state,nonce,verifier,expiry].join('.')))) ||
+      const [, state, nonce, verifier, expiry, expectedEmail, mac] = match;
+      if (!timingSafeEqual(Buffer.from(mac), Buffer.from(sign([state,nonce,verifier,expiry,...(expectedEmail ? [expectedEmail] : [])].join('.')))) ||
           query.get('state') !== state || Number(expiry) <= now) return failure(res, 'expired');
-      if (query.has('error')) return failure(res, query.get('error') === 'access_denied' ? 'cancelled' : 'unavailable');
+      if (query.has('error')) return failure(res, query.get('error') === 'access_denied' ? 'cancelled' : expectedEmail && ['interaction_required','login_required','account_selection_required','consent_required'].includes(query.get('error')) ? 'reauth' : 'unavailable');
       const code = query.get('code');
       if (!code || code.length > 4096) return failure(res, 'expired');
       if (!await allow(admin ? 'admin-login' : 'login')) return failure(res, 'busy');
@@ -91,6 +97,7 @@ export function createGoogleOAuth({ login, sessionCookie, successPath, errorPath
       if (typeof tokens.id_token !== 'string') return failure(res, 'unavailable');
       const identity = verifiedIdentity(await verify(tokens.id_token), nonce);
       if (!identity) return failure(res, 'identity');
+      if (expectedEmail && (!admin || Buffer.from(expectedEmail, 'base64url').toString('utf8') !== identity.email)) return failure(res, 'identity');
       const result = await login(identity);
       if (result.status !== 'ok') return failure(res, 'disabled');
       return redirect(res, successPath, [cookie('',0), sessionCookie(origin, result.token)]);

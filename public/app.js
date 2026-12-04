@@ -7,6 +7,7 @@ const platformContextName = document.querySelector('#platform-context-name');
 const platformContextBot = document.querySelector('#platform-context-bot');
 const brandHome = document.querySelector('#brand-home');
 const accountLink = document.querySelector('#account-link');
+const adminLink = document.querySelector('#admin-link');
 const guestLink = document.querySelector('#guest-link');
 const logoutButton = document.querySelector('#logout-button');
 const consoleUrl = 'https://developers.line.biz/console/';
@@ -159,6 +160,12 @@ function setLayout(state, page, user) {
   }
   brandHome.href = active ? '#platforms' : '#account';
   accountLink.hidden = !active;
+  adminLink.hidden = !active || !user?.googleEmail;
+  if (!adminLink.hidden) {
+    const adminUrl = new URL('https://linebot-admin.wfhai.org/auth/google/start');
+    adminUrl.searchParams.set('login_hint', user.googleEmail);
+    adminLink.href = adminUrl.href;
+  }
   logoutButton.hidden = !user;
   guestLink.hidden = state !== 'guest';
   accountLink.textContent = user?.displayName || '我的帳號';

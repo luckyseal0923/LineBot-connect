@@ -161,7 +161,7 @@ function renderLogin() {
   </section>`;
   const error = route().params.get('google');
   if(error) {
-    const messages={disabled:'這個 Google 帳號沒有管理員權限。',cancelled:'已取消 Google 登入。',busy:'登入次數過多，請稍後再試。',expired:'登入已逾時，請重新登入。'};
+    const messages={disabled:'這個 Google 帳號沒有管理員權限。',cancelled:'已取消 Google 登入。',busy:'登入次數過多，請稍後再試。',expired:'登入已逾時，請重新登入。',reauth:'請使用與接線站相同的 Google 帳號登入管理後台。',identity:'Google 帳號與接線站登入身分不符，請重新登入。'};
     report(view.querySelector('#google-login-message'),Object.hasOwn(messages,error)?messages[error]:'Google 登入暫時無法完成，請稍後再試。','danger');
   }
   const form = view.querySelector('#login-form');

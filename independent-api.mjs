@@ -62,7 +62,7 @@ export function createIndependentApi({ accounts, bots, allow, lookupBot, publicO
       }
       if(path==='/independent-api/me' && req.method==='GET') {
         const user=await accounts.me(getToken(req));if(!user){send(res,401,{error:'請先登入'});return true;}
-        send(res,200,{username:user.username,displayName:user.display_name,status:user.status,profileComplete:user.profile_complete});return true;
+        send(res,200,{username:user.username,displayName:user.display_name,status:user.status,profileComplete:user.profile_complete,googleEmail:user.google_email || null});return true;
       }
       if (path === '/independent-api/developer-profile' && req.method === 'POST') {
         const user = await accounts.me(getToken(req));

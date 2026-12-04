@@ -61,7 +61,7 @@ export function createAccounts({ db, clock = () => new Date() }) {
     },
     async me(token) {
       if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-      const result = await db.query(`select a.id,a.username,a.display_name,a.webhook_key,a.status, (p.account_id is not null) as profile_complete from linebot_private.sessions s
+      const result = await db.query(`select a.id,a.username,a.display_name,a.webhook_key,a.status, to_jsonb(a)->>'google_email' as google_email, (p.account_id is not null) as profile_complete from linebot_private.sessions s
         join linebot_private.accounts a on a.id=s.account_id left join linebot_private.developer_profiles p on p.account_id=a.id where s.token_hash=$1 and s.expires_at>$2 and a.status in ('pending','active')`, [tokenDigest(token), clock()]);
       return result.rows[0] || null;
     },
