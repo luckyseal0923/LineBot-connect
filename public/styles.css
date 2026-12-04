@@ -783,6 +783,8 @@ button.route-node[aria-pressed="true"] { box-shadow: 0 0 0 1px #3b8b70; }
 }
 .data-table th { background: #edf4f0; color: #37554a; font-weight: 750; }
 .data-table td > small { display: block; margin-top: .11rem; }
+.applicant-name { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
+.applicant-profile-label { padding: .05rem .45rem; line-height: 1.25; text-decoration: none; }
 .data-table tbody tr:nth-child(even) { background: #f9fbfa; }
 .data-table tbody tr:hover, .data-table tbody tr:focus-within { background: #eff7f2; }
 .data-table .button { min-height: 2.15rem; padding-inline: .52rem; font-size: .83rem; white-space: nowrap; }
