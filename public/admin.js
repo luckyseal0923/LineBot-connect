@@ -273,7 +273,10 @@ function bindReviewButtons(container, accounts, signal) {
 
 function pendingTable(accounts) {
   return table('待審申請', ['申請者', '申請時間', '操作'],
-    accounts.map((account, index) => [userLink(account), time(account.created_at), reviewButton('pending', index)]),
+    accounts.map((account, index) => [
+      `${userLink(account)}${Object.hasOwn(account, 'profile_submitted_at') && !account.profile_submitted_at ? `<div>${chip('未填寫個人資料', 'warning')}</div>` : ''}`,
+      time(account.created_at), reviewButton('pending', index)
+    ]),
     '目前沒有待審申請。');
 }
 
